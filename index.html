@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es-MX">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1f6f54">
+<title>Prueba Guardados</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono-192.png">
+<style>
+ body{font:18px/1.45 system-ui,sans-serif;margin:0 auto;max-width:34rem;padding:1.2rem;color:#17211d;background:#fff}
+ h1{font-size:1.5rem;margin:.2rem 0 1rem} h2{font-size:1.1rem;margin:1.6rem 0 .4rem}
+ .caja{border:2px solid #b9c9c1;border-radius:12px;padding:.8rem 1rem;overflow-wrap:anywhere}
+ .bien{border-color:#1f6f54;background:#eef7f2} .mal{border-color:#a33;background:#fdf1f0}
+ button{font:inherit;font-weight:600;min-height:48px;width:100%;margin-top:.7rem;border:0;border-radius:12px;background:#1f6f54;color:#fff}
+ pre{white-space:pre-wrap;font-size:.85rem;margin:.4rem 0 0} p{margin:.3rem 0}
+</style>
+<h1>Prueba Guardados</h1>
+<h2>1. Lo que llegó al compartir</h2>
+<div id="llego" class="caja" role="status"></div>
+<button id="instalar" hidden>Instalar en este teléfono</button>
+<section id="dropbox" hidden>
+ <h2>2. Dropbox</h2>
+ <div id="estado" class="caja" role="status">Sin conectar.</div>
+ <button id="conectar">Conectar Dropbox</button>
+</section>
+<script>
+const APP_KEY = "";  // identificador público de la app en Dropbox, no es un secreto; vacío oculta esa parte
+const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
+const AQUI = location.origin + location.pathname;
+const guarda = (k, v) => localStorage.setItem("prueba." + k, JSON.stringify(v));
+const lee = k => JSON.parse(localStorage.getItem("prueba." + k) || "null");
+const pinta = (id, clase, ...lineas) => { $(id).className = "caja " + clase; $(id).replaceChildren(...lineas.map(t => Object.assign(document.createElement(t.includes("\n") ? "pre" : "p"), {textContent: t}))); };
+
+// 1. Compartir: en Android la liga puede venir dentro de «text»
+const crudo = {title: q.get("title"), text: q.get("text"), url: q.get("url")};
+const recibidas = lee("recibidas") || [];
+if (crudo.title || crudo.text || crudo.url) {
+  const liga = [crudo.url, crudo.text, crudo.title].map(t => (t || "").match(/https?:\/\/[^\s"<>]+/)?.[0]).find(Boolean) || null;
+  recibidas.push({hora: new Date().toISOString(), liga, crudo}); guarda("recibidas", recibidas);
+  history.replaceState(null, "", AQUI);  // para que recargar no la cuente dos veces
+  pinta("llego", liga ? "bien" : "mal", liga ? "Sí llegó la liga:" : "Llegó algo, pero sin liga.", liga || "—", "Tal como llegó:\n" + JSON.stringify(crudo, null, 1));
+} else pinta("llego", "", recibidas.length ? `Ahora no llegó nada nuevo. Recibidas hasta hoy: ${recibidas.length}. La última: ${recibidas.at(-1).liga}` : "Todavía nada. Instala la página, ve a TikTok y comparte un video con «Prueba».");
+
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); $("instalar").hidden = false; $("instalar").onclick = () => e.prompt(); });
+addEventListener("appinstalled", () => $("instalar").hidden = true);
+
+// 2. Dropbox, sin servidor ni secreto (PKCE)
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const azar = () => b64(crypto.getRandomValues(new Uint8Array(48)));
+
+async function conecta() {
+  const verificador = azar(), state = azar(); guarda("ida", {verificador, state});
+  const reto = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verificador)));
+  location.href = "https://www.dropbox.com/oauth2/authorize?" + new URLSearchParams({client_id: APP_KEY, response_type: "code", redirect_uri: AQUI, token_access_type: "offline", code_challenge: reto, code_challenge_method: "S256", state});
+}
+async function token(datos) {
+  const r = await fetch("https://api.dropboxapi.com/oauth2/token", {method: "POST", body: new URLSearchParams({client_id: APP_KEY, ...datos})});
+  const j = await r.json(); if (!r.ok) throw Error(`Dropbox no dio permiso (${r.status}): ${j.error_description || j.error}`); return j;
+}
+async function archivo(acceso, que, arg, cuerpo) {
+  const r = await fetch("https://content.dropboxapi.com/2/files/" + que, {method: "POST", body: cuerpo,
+    headers: {Authorization: "Bearer " + acceso, "Dropbox-API-Arg": JSON.stringify(arg), ...(cuerpo && {"Content-Type": "application/octet-stream"})}});
+  if (r.status === 409 && que === "download" && (await r.clone().text()).includes("not_found")) return null;  // todavía no existe
+  if (!r.ok) throw Error(`Dropbox: ${que} ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return que === "download" ? r.json() : true;
+}
+async function revisa(acceso) {
+  const con = lee("conexion"), renovada = !acceso;
+  if (renovada) acceso = (await token({grant_type: "refresh_token", refresh_token: con.permiso})).access_token;
+  const pc = await archivo(acceso, "download", {path: "/pc.json"});
+  const mio = await archivo(acceso, "download", {path: "/celular.json"}) || {aperturas: []};
+  mio.conectada = con.desde; mio.recibidas = lee("recibidas") || [];
+  mio.aperturas.push({hora: new Date().toISOString(), renovada, leyo_de_la_pc: pc?.hora || null});
+  await archivo(acceso, "upload", {path: "/celular.json", mode: "overwrite", mute: true}, JSON.stringify(mio, null, 1));
+  const horas = (Date.now() - new Date(con.desde)) / 36e5;
+  pinta("estado", "bien", `Conectada. Lleva ${horas < 48 ? Math.round(horas) + " horas" : (horas / 24).toFixed(1) + " días"} sin volver a pedir tu cuenta.`,
+    renovada ? "Renovó el permiso sola." : "Recién conectada.", pc ? "Leyó lo que escribió la computadora: " + new Date(pc.hora).toLocaleString("es-MX") : "La computadora todavía no escribe nada.", "Escribió en tu Dropbox.");
+  $("conectar").hidden = true;
+}
+async function dropbox() {
+  if (!APP_KEY) return;
+  $("dropbox").hidden = false; $("conectar").onclick = conecta;
+  try {
+    let acceso;
+    if (q.has("code") || q.has("error")) {
+      const ida = lee("ida"); localStorage.removeItem("prueba.ida"); history.replaceState(null, "", AQUI);
+      if (q.has("error")) throw Error("No se dio el permiso. Puedes intentar otra vez.");
+      if (!ida || q.get("state") !== ida.state) throw Error("La respuesta no corresponde a este intento. Toca «Conectar» otra vez.");
+      const t = await token({grant_type: "authorization_code", code: q.get("code"), redirect_uri: AQUI, code_verifier: ida.verificador});
+      if (!t.refresh_token) throw Error("Dropbox no dio permiso de larga duración.");
+      guarda("conexion", {permiso: t.refresh_token, desde: new Date().toISOString()}); acceso = t.access_token;
+    }
+    if (lee("conexion")) await revisa(acceso);
+  } catch (e) { pinta("estado", "mal", e instanceof TypeError ? "Sin internet, o Dropbox no respondió. Tu conexión sigue guardada." : e.message); }
+}
+dropbox();
+</script>
+</html>
