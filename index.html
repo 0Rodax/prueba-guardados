@@ -13,24 +13,31 @@
  .caja{border:2px solid #b9c9c1;border-radius:12px;padding:.8rem 1rem;overflow-wrap:anywhere}
  .bien{border-color:#1f6f54;background:#eef7f2} .mal{border-color:#a33;background:#fdf1f0}
  button{font:inherit;font-weight:600;min-height:48px;width:100%;margin-top:.7rem;border:0;border-radius:12px;background:#1f6f54;color:#fff}
+ input{font:inherit;box-sizing:border-box;width:100%;min-height:48px;padding:0 .8rem;border:2px solid #b9c9c1;border-radius:12px} label{display:block;margin:.8rem 0 .3rem}
  pre{white-space:pre-wrap;font-size:.85rem;margin:.4rem 0 0} p{margin:.3rem 0}
 </style>
 <h1>Prueba Guardados</h1>
 <h2>1. Lo que llegó al compartir</h2>
 <div id="llego" class="caja" role="status"></div>
 <button id="instalar" hidden>Instalar en este teléfono</button>
-<section id="dropbox" hidden>
+<section id="dropbox">
  <h2>2. Dropbox</h2>
  <div id="estado" class="caja" role="status">Sin conectar.</div>
- <button id="conectar">Conectar Dropbox</button>
+ <form id="datos">
+  <label for="llave">Clave de la app («App key»)</label>
+  <input id="llave" required pattern="[a-z0-9]{15}" maxlength="15" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" title="Son 15 letras minúsculas y números">
+  <button>Conectar Dropbox</button>
+ </form>
 </section>
 <script>
-const APP_KEY = "";  // identificador público de la app en Dropbox, no es un secreto; vacío oculta esa parte
 const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
 const AQUI = location.origin + location.pathname;
 const guarda = (k, v) => localStorage.setItem("prueba." + k, JSON.stringify(v));
 const lee = k => JSON.parse(localStorage.getItem("prueba." + k) || "null");
 const pinta = (id, clase, ...lineas) => { $(id).className = "caja " + clase; $(id).replaceChildren(...lineas.map(t => Object.assign(document.createElement(t.includes("\n") ? "pre" : "p"), {textContent: t}))); };
+
+// La clave de la app se escribe en el celular y ahí se queda: no va en este código, que es público
+let APP_KEY = lee("llave") || "";
 
 // 1. Compartir: en Android la liga puede venir dentro de «text»
 const crudo = {title: q.get("title"), text: q.get("text"), url: q.get("url")};
@@ -76,11 +83,11 @@ async function revisa(acceso) {
   const horas = (Date.now() - new Date(con.desde)) / 36e5;
   pinta("estado", "bien", `Conectada. Lleva ${horas < 48 ? Math.round(horas) + " horas" : (horas / 24).toFixed(1) + " días"} sin volver a pedir tu cuenta.`,
     renovada ? "Renovó el permiso sola." : "Recién conectada.", pc ? "Leyó lo que escribió la computadora: " + new Date(pc.hora).toLocaleString("es-MX") : "La computadora todavía no escribe nada.", "Escribió en tu Dropbox.");
-  $("conectar").hidden = true;
+  $("datos").hidden = true;
 }
 async function dropbox() {
-  if (!APP_KEY) return;
-  $("dropbox").hidden = false; $("conectar").onclick = conecta;
+  $("llave").value = APP_KEY;
+  $("datos").onsubmit = e => { e.preventDefault(); APP_KEY = $("llave").value; guarda("llave", APP_KEY); conecta(); };
   try {
     let acceso;
     if (q.has("code") || q.has("error")) {
